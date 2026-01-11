@@ -1,0 +1,6 @@
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+faster-whisper==1.0.3
+ctranslate2==4.4.0
+requests>=2.31.0
+python-multipart>=0.0.9

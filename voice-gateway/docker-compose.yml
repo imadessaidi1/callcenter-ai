@@ -1,0 +1,51 @@
+services:
+  voice-gateway:
+    build: ./voice-gateway-service
+    container_name: voice-gateway
+    environment:
+      - ARI_BASE_URL=http://asterisk:8088
+      - ARI_USER=ariuser
+      - ARI_PASS=aripass
+      - ARI_APP=voicegw
+
+      - RTP_HOST=0.0.0.0
+      - RTP_PORT=40000
+      - RTP_FORMAT=ulaw
+
+      - STT_URL=http://stt-service:8000/transcribe
+      - TTS_URL=http://tts-service:8001/speak
+      - TTS_LANG=fr-FR
+      - EXTERNAL_MEDIA_ENABLED=false
+
+      # Dialogue config
+      - DIALOG_CONFIG_PATH=/app/dialog_config.json
+      - DIALOG_CONFIG_RELOAD_SEC=2
+
+      # Dossiers partagés
+      - AST_SOUNDS_DIR=/var/lib/asterisk/sounds
+      - AST_RECORDINGS_DIR=/var/spool/asterisk/recording
+
+    volumes:
+      - asterisk_sounds:/var/lib/asterisk/sounds
+      - asterisk_recordings:/var/spool/asterisk/recording
+      # mount config file into container
+      - ./voice-gateway-service/dialog_config.json:/app/dialog_config.json:ro
+
+    ports:
+      - "9100:9100"
+      - "40000:40000/udp"
+    networks:
+      - callcenter-net
+    restart: unless-stopped
+
+volumes:
+  asterisk_sounds:
+    external: true
+    name: asterisk_sounds
+  asterisk_recordings:
+    external: true
+    name: asterisk_recordings
+
+networks:
+  callcenter-net:
+    external: true

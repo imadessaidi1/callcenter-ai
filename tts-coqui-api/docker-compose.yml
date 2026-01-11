@@ -1,0 +1,26 @@
+services:
+  tts-service:
+    build:
+      context: ./tts-service
+      dockerfile: Dockerfile
+    container_name: tts-service
+    ports:
+      - "8001:8001"
+    environment:
+      - TTS_HOME=/models
+      # ⚠️ Remplace par un modèle que tu as validé (licence + qualité)
+      #- TTS_MODEL_NAME=tts_models/en/ljspeech/tacotron2-DDC
+      - TTS_MODEL_NAME=tts_models/fr/css10/vits
+      - TTS_USE_GPU=false
+    volumes:
+      - tts-model-cache:/models
+    networks:
+      - callcenter-net
+    restart: unless-stopped
+
+volumes:
+  tts-model-cache:
+
+networks:
+  callcenter-net:
+    external: true

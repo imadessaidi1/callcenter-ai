@@ -1,0 +1,64 @@
+services:
+  asterisk:
+    image: andrius/asterisk:20
+    container_name: asterisk
+    restart: unless-stopped
+    user: "0:0"
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "5060:5060/udp"
+      - "8088:8088/tcp"
+      - "10000-10100:10000-10100/udp"
+    volumes:
+      - asterisk_etc:/etc/asterisk
+      - asterisk_varlib:/var/lib/asterisk
+      - asterisk_log:/var/log/asterisk
+      - ./asterisk/init:/init
+      - ./asterisk/templates:/templates
+      - ./asterisk/custom_sounds:/custom_sounds
+      - asterisk_sounds:/var/lib/asterisk/sounds
+      - asterisk_recordings:/var/spool/asterisk/recording
+    networks:
+      - callcenter-net
+    command:
+      [
+        "/bin/sh",
+        "-lc",
+        "set -e; \
+         echo '[init] Copy templates → /etc/asterisk'; \
+         cp /templates/pjsip.conf.tpl /etc/asterisk/pjsip.conf; \
+         cp /templates/extensions.conf.tpl /etc/asterisk/extensions.conf; \
+         cp /templates/http.conf.tpl /etc/asterisk/http.conf; \
+         cp /templates/ari.conf.tpl /etc/asterisk/ari.conf; \
+         cp /templates/rtp.conf.tpl /etc/asterisk/rtp.conf; \
+         sed -i 's/\\r$//' /etc/asterisk/pjsip.conf /etc/asterisk/extensions.conf /etc/asterisk/http.conf /etc/asterisk/ari.conf /etc/asterisk/rtp.conf; \
+         echo '[init] Prepare dirs + permissions'; \
+         mkdir -p /var/lib/asterisk/sounds/custom; \
+         mkdir -p /var/lib/asterisk/sounds/ccai; \
+         mkdir -p /var/spool/asterisk/recording; \
+         mkdir -p /var/log/asterisk/cdr-csv; \
+         chmod -R 775 /var/lib/asterisk/sounds/ccai /var/spool/asterisk/recording /var/log/asterisk/cdr-csv; \
+         echo '[init] Install custom sounds'; \
+         if [ -f /custom_sounds/bonjour.ulaw ]; then cp /custom_sounds/bonjour.ulaw /var/lib/asterisk/sounds/custom/bonjour.ulaw; fi; \
+         chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk/sounds/custom /var/lib/asterisk/sounds/ccai /var/spool/asterisk/recording /var/log/asterisk; \
+         echo '[init] Starting Asterisk as asterisk user'; \
+         su -s /bin/sh -c '/usr/sbin/asterisk -f' asterisk"
+      ]
+
+volumes:
+  asterisk_etc:
+  asterisk_varlib:
+  asterisk_log:
+
+  asterisk_sounds:
+    external: true
+    name: asterisk_sounds
+
+  asterisk_recordings:
+    external: true
+    name: asterisk_recordings
+
+networks:
+  callcenter-net:
+    external: true

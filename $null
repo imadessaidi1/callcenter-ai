@@ -1,0 +1,3 @@
+Error response from daemon: get callcenter-ai_asterisk_etc: no such volume
+Error response from daemon: get callcenter-ai_asterisk_varlib: no such volume
+Error response from daemon: get callcenter-ai_asterisk_log: no such volume

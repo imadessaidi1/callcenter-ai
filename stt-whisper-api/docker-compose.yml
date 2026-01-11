@@ -1,0 +1,25 @@
+services:
+  stt-service:
+    build: ./stt-service
+    container_name: stt-service
+    ports:
+      - "8000:8000"
+    environment:
+      - WHISPER_MODEL=small
+      - WHISPER_DEVICE=cpu
+      - WHISPER_COMPUTE_TYPE=int8
+      - WHISPER_BEAM_SIZE=1
+      - WHISPER_VAD_FILTER=true
+      - WHISPER_DOWNLOAD_ROOT=/models
+    volumes:
+      - whisper-model-cache:/models
+    networks:
+      - callcenter-net
+    restart: unless-stopped
+
+volumes:
+  whisper-model-cache:
+
+networks:
+  callcenter-net:
+    external: true

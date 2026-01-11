@@ -1,0 +1,47 @@
+services:
+  asterisk:
+    image: andrius/asterisk:20
+    container_name: asterisk
+    restart: unless-stopped
+    user: "0:0"
+    environment:
+      - TZ=Europe/Paris
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      - "10000-10100:10000-10100/udp"
+    volumes:
+      - asterisk_etc:/etc/asterisk
+      - asterisk_varlib:/var/lib/asterisk
+      - asterisk_log:/var/log/asterisk
+      - ./asterisk/init:/init
+      - ./asterisk/templates:/templates    
+      - ./asterisk/custom_sounds:/custom_sounds
+      - asterisk-sounds:/var/lib/asterisk/sounds/custom  
+    networks:
+      - callcenter-net      
+    command:
+      [
+        "/bin/sh",
+        "-lc",
+        "set -e; \
+         echo '[init] Copy templates → /etc/asterisk'; \
+         cp ./templates/pjsip.conf.tpl /etc/asterisk/pjsip.conf; \
+         cp ./templates/extensions.conf.tpl /etc/asterisk/extensions.conf; \
+         sed -i 's/\r$//' /etc/asterisk/pjsip.conf /etc/asterisk/extensions.conf; \
+         echo '[init] Install custom sounds'; \
+         mkdir -p /var/lib/asterisk/sounds/custom; \
+         if [ -f ./custom_sounds/bonjour.ulaw ]; then cp ./custom_sounds/bonjour.ulaw /var/lib/asterisk/sounds/custom/bonjour.ulaw; fi; \
+         chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk/sounds/custom; \
+         echo '[init] Starting Asterisk as asterisk user'; \
+         su -s /bin/sh -c '/usr/sbin/asterisk -f' asterisk"
+      ]
+volumes:
+  asterisk_etc:
+  asterisk_varlib:
+  asterisk_log:
+  asterisk-sounds:
+    external: true
+networks:
+  callcenter-net:
+    external: true 

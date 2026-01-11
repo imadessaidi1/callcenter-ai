@@ -1,0 +1,351 @@
+{
+  "version": 3,
+  "language": "fr",
+
+  "stt": {
+    "field_name": "audio",
+    "target_sr": 16000
+  },
+
+  "webhook": {
+    "enabled": false,
+    "url": "http://backend:8080/tickets",
+    "timeout_sec": 3
+  },
+
+  "nlp": {
+    "normalize_replacements": [
+      ["rétablire", "rétablir"],
+      ["wi fi", "wifi"],
+      ["motdepasse", "mot de passe"],
+      ["rendez vous", "rendez-vous"],
+      ["rdv", "rendez-vous"]
+    ]
+  },
+
+  "global_synonyms": {
+    "wifi": ["wifi", "wi-fi", "sans fil", "wireless"],
+    "ethernet": ["ethernet", "câble", "rj45", "fil"],
+    "mobile": ["4g", "5g", "réseau mobile", "données mobiles", "mobile"],
+
+    "invoice": ["facture", "facturation", "paiement", "prélèvement", "impayé", "tarif", "abonnement"],
+    "password": ["mot de passe", "mdp", "password", "identifiant", "login", "connexion", "compte"],
+    "incident": ["panne", "incident", "problème", "bug", "marche pas", "ne fonctionne pas", "erreur", "service down"],
+    "appointment": ["rendez-vous", "rdv", "créneau", "horaire", "date", "reporter", "annuler", "prendre rendez-vous"],
+
+    "yes": ["oui", "c'est bon", "résolu", "ok", "d'accord", "parfait"],
+    "no": ["non", "pas", "toujours", "encore", "ça marche pas", "pas résolu"],
+
+    "single": ["un seul", "un appareil", "mon téléphone", "mon pc", "mon ordinateur"],
+    "all": ["tous", "tout", "plus rien", "tous les appareils"]
+  },
+
+  "intents": [
+    {
+      "name": "hangup",
+      "priority": 1000,
+      "keywords_any": ["au revoir", "bye", "stop", "quitter", "raccroche", "raccrocher"],
+      "regex_any": ["\\b(adieu|ciao)\\b"],
+      "reply": "Très bien. Au revoir.",
+      "action": "hangup"
+    },
+
+    {
+      "name": "invoice",
+      "priority": 300,
+      "keywords_any": ["facture", "facturation", "paiement", "impayé", "prélèvement", "abonnement"],
+      "reply": "D'accord. C'est un sujet de facture. Est-ce une question de montant, de paiement, ou de prélèvement ?",
+      "next_step": "ask_invoice_topic"
+    },
+
+    {
+      "name": "password",
+      "priority": 290,
+      "keywords_any": ["mot de passe", "mdp", "password", "login", "identifiant", "compte"],
+      "reply": "D'accord. C'est un sujet de mot de passe. Vous voulez le réinitialiser, ou vous avez un message d'erreur ?",
+      "next_step": "ask_password_topic"
+    },
+
+    {
+      "name": "incident",
+      "priority": 280,
+      "keywords_any": ["panne", "incident", "bug", "erreur", "ne fonctionne pas", "service down"],
+      "reply": "D'accord. C'est une panne. Est-ce lié à internet/connexion, ou à une application/service ?",
+      "next_step": "ask_incident_category"
+    },
+
+    {
+      "name": "appointment",
+      "priority": 270,
+      "keywords_any": ["rendez-vous", "rdv", "créneau", "horaire", "annuler", "reporter", "prendre rendez-vous"],
+      "reply": "D'accord. C'est pour un rendez-vous. Voulez-vous prendre, déplacer, ou annuler ?",
+      "next_step": "ask_appointment_action"
+    },
+
+    {
+      "name": "greeting",
+      "priority": 50,
+      "keywords_any": ["bonjour", "salut", "hello", "coucou"],
+      "reply": "Bonjour ! Dites-moi ce dont vous avez besoin.",
+      "next_step": "start"
+    }
+  ],
+
+  "flows": {
+    "default": {
+      "start_prompt": "Bienvenue. Parlez après le bip, puis faites une pause.",
+      "fallback": "Je n'ai pas compris. Pouvez-vous reformuler ?",
+      "repeat_limit": 2,
+      "steps": {
+        "start": {
+          "type": "intent_router",
+          "fallback": "Dites-moi si c'est une facture, un mot de passe, une panne, ou un rendez-vous."
+        }
+      }
+    },
+
+    "incident": {
+      "fallback": "Je n’ai pas compris. Est-ce internet/connexion, ou une application/service ?",
+      "repeat_limit": 2,
+      "steps": {
+        "ask_incident_category": {
+          "type": "choice",
+          "question": "C'est un problème de connexion internet, ou d'application/service ?",
+          "choices": [
+            {
+              "match_any": ["connexion", "internet", "wifi", "box", "routeur", "réseau", "4g", "5g"],
+              "set": { "incident_category": "connectivity" },
+              "next": "ask_access_type"
+            },
+            {
+              "match_any": ["application", "appli", "service", "site", "plateforme", "logiciel"],
+              "set": { "incident_category": "app" },
+              "next": "ask_app_name"
+            }
+          ],
+          "fallback": "Connexion internet, ou application/service ?"
+        },
+
+        "ask_access_type": {
+          "type": "choice",
+          "question": "C'est sur Wi-Fi, câble Ethernet, ou réseau mobile ?",
+          "choices": [
+            { "match_any": ["wifi", "wi-fi", "sans fil", "wireless"], "set": { "access": "wifi" }, "next": "ask_scope" },
+            { "match_any": ["câble", "ethernet", "rj45", "fil"], "set": { "access": "ethernet" }, "next": "ask_scope" },
+            { "match_any": ["mobile", "4g", "5g", "données mobiles"], "set": { "access": "mobile" }, "next": "ask_scope" }
+          ],
+          "fallback": "Wi-Fi, câble, ou mobile ?"
+        },
+
+        "ask_scope": {
+          "type": "choice",
+          "question": "Le problème touche un seul appareil, ou tous les appareils ?",
+          "choices": [
+            { "match_any": ["un seul", "un appareil", "mon téléphone", "mon pc", "mon ordinateur"], "set": { "scope": "single" }, "next": "advise_router" },
+            { "match_any": ["tous", "tout", "plus rien", "tous les appareils"], "set": { "scope": "all" }, "next": "advise_router" }
+          ],
+          "fallback": "Un seul appareil, ou tous les appareils ?"
+        },
+
+        "advise_router": {
+          "type": "router",
+          "routes": [
+            { "when_slots": { "scope": "single" }, "next": "advise_single" },
+            { "when_slots": { "scope": "all" }, "next": "advise_all" }
+          ],
+          "fallback_next": "advise_all"
+        },
+
+        "advise_single": {
+          "type": "say",
+          "text": "D'accord. Comme un seul appareil est concerné, oubliez le réseau {access} puis reconnectez-vous. Sinon redémarrez l'appareil. Est-ce que c'est résolu ?",
+          "next": "confirm_resolved"
+        },
+
+        "advise_all": {
+          "type": "router",
+          "routes": [
+            { "when_slots": { "access": "mobile" }, "next": "advise_all_mobile" },
+            { "when_slots": { "access": "wifi" }, "next": "advise_all_box" },
+            { "when_slots": { "access": "ethernet" }, "next": "advise_all_box" }
+          ],
+          "fallback_next": "advise_all_box"
+        },
+
+        "advise_all_box": {
+          "type": "say",
+          "text": "Si tous les appareils sont touchés, redémarrez la box/routeur : éteignez 10 secondes puis rallumez. Attendez 2 minutes. Est-ce que c'est résolu ?",
+          "next": "confirm_resolved"
+        },
+
+        "advise_all_mobile": {
+          "type": "say",
+          "text": "Sur mobile : activez puis désactivez le mode avion, vérifiez que les données mobiles sont activées, puis redémarrez le téléphone si possible. Est-ce que c'est résolu ?",
+          "next": "confirm_resolved"
+        },
+
+        "ask_app_name": {
+          "type": "say",
+          "text": "D'accord. Quel est le nom de l'application ou du service concerné ?",
+          "next": "collect_details"
+        },
+
+        "confirm_resolved": {
+          "type": "choice",
+          "question": "Est-ce que c'est résolu ?",
+          "choices": [
+            { "match_any": ["oui", "c'est bon", "résolu", "ok"], "set": { "resolved": true }, "next": "done" },
+            { "match_any": ["non", "pas", "toujours", "encore"], "set": { "resolved": false }, "next": "collect_details" }
+          ],
+          "fallback": "Dites 'oui' si c'est résolu, sinon 'non'."
+        },
+
+        "collect_details": {
+          "type": "say",
+          "text": "Merci. Depuis quand ça a commencé, et quel est le message d'erreur exact s'il y en a un ?",
+          "next": "ticket_and_done"
+        },
+
+        "ticket_and_done": {
+          "type": "ticket",
+          "text": "Très bien. Je crée un ticket pour un technicien. Voulez-vous être rappelé ?",
+          "next": "done"
+        },
+
+        "done": {
+          "type": "say",
+          "text": "Très bien. Y a-t-il autre chose ?",
+          "next": "start"
+        }
+      }
+    },
+
+    "invoice": {
+      "fallback": "Je n’ai pas compris. Montant, paiement, ou prélèvement ?",
+      "repeat_limit": 2,
+      "steps": {
+        "ask_invoice_topic": {
+          "type": "choice",
+          "question": "C'est une question de montant, de paiement, ou de prélèvement ?",
+          "choices": [
+            { "match_any": ["montant", "trop", "cher", "augmentation", "prix", "tarif"], "set": { "invoice_topic": "amount" }, "next": "invoice_amount" },
+            { "match_any": ["paiement", "payer", "impayé", "retard", "rejet"], "set": { "invoice_topic": "payment" }, "next": "invoice_payment" },
+            { "match_any": ["prélèvement", "prelevement", "sepa", "iban", "autorisation"], "set": { "invoice_topic": "debit" }, "next": "invoice_debit" }
+          ],
+          "fallback": "Montant, paiement, ou prélèvement ?"
+        },
+
+        "invoice_amount": {
+          "type": "say",
+          "text": "D'accord. Pour le montant, pouvez-vous me dire le numéro de facture ou la période concernée (par exemple décembre) ?",
+          "next": "invoice_ticket"
+        },
+
+        "invoice_payment": {
+          "type": "say",
+          "text": "D'accord. Pour un problème de paiement, le paiement est-il refusé, ou en attente, ou déjà débité mais non pris en compte ?",
+          "next": "invoice_ticket"
+        },
+
+        "invoice_debit": {
+          "type": "say",
+          "text": "D'accord. Pour un prélèvement, est-ce une modification d'IBAN, une contestation, ou un doublon ?",
+          "next": "invoice_ticket"
+        },
+
+        "invoice_ticket": {
+          "type": "ticket",
+          "text": "Merci. Je crée un ticket facturation avec ces informations. Voulez-vous recevoir la réponse par SMS ou par email ?",
+          "next": "done"
+        },
+
+        "done": {
+          "type": "say",
+          "text": "Parfait. Y a-t-il autre chose ?",
+          "next": "start"
+        }
+      }
+    },
+
+    "password": {
+      "fallback": "Je n’ai pas compris. Réinitialisation, ou message d'erreur ?",
+      "repeat_limit": 2,
+      "steps": {
+        "ask_password_topic": {
+          "type": "choice",
+          "question": "Vous voulez réinitialiser le mot de passe, ou vous avez une erreur de connexion ?",
+          "choices": [
+            { "match_any": ["réinitialiser", "reset", "changer", "oublié", "oublie"], "set": { "password_topic": "reset" }, "next": "password_reset" },
+            { "match_any": ["erreur", "bloqué", "bloque", "impossible", "refusé", "refuse", "incorrect"], "set": { "password_topic": "error" }, "next": "password_error" }
+          ],
+          "fallback": "Réinitialiser, ou erreur de connexion ?"
+        },
+
+        "password_reset": {
+          "type": "say",
+          "text": "D'accord. Sur l'écran de connexion, cliquez sur 'Mot de passe oublié'. Avez-vous accès à l'email ou au téléphone de récupération ?",
+          "next": "password_ticket"
+        },
+
+        "password_error": {
+          "type": "say",
+          "text": "D'accord. Quel est le message exact affiché, et depuis quand cela arrive ?",
+          "next": "password_ticket"
+        },
+
+        "password_ticket": {
+          "type": "ticket",
+          "text": "Merci. Je crée un ticket accès/compte. Voulez-vous être rappelé par un conseiller ?",
+          "next": "done"
+        },
+
+        "done": {
+          "type": "say",
+          "text": "Très bien. Y a-t-il autre chose ?",
+          "next": "start"
+        }
+      }
+    },
+
+    "appointment": {
+      "fallback": "Je n’ai pas compris. Prendre, déplacer, ou annuler ?",
+      "repeat_limit": 2,
+      "steps": {
+        "ask_appointment_action": {
+          "type": "choice",
+          "question": "Voulez-vous prendre, déplacer, ou annuler un rendez-vous ?",
+          "choices": [
+            { "match_any": ["prendre", "nouveau", "réserver", "book"], "set": { "appointment_action": "create" }, "next": "ask_appointment_when" },
+            { "match_any": ["déplacer", "reporter", "changer"], "set": { "appointment_action": "move" }, "next": "ask_appointment_when" },
+            { "match_any": ["annuler", "supprimer"], "set": { "appointment_action": "cancel" }, "next": "ask_appointment_reference" }
+          ],
+          "fallback": "Prendre, déplacer, ou annuler ?"
+        },
+
+        "ask_appointment_when": {
+          "type": "say",
+          "text": "D'accord. Quel jour et quelle plage horaire vous arrange ? (par exemple vendredi matin)",
+          "next": "appointment_ticket"
+        },
+
+        "ask_appointment_reference": {
+          "type": "say",
+          "text": "D'accord. Avez-vous un numéro de rendez-vous ou le nom associé ?",
+          "next": "appointment_ticket"
+        },
+
+        "appointment_ticket": {
+          "type": "ticket",
+          "text": "Merci. Je crée une demande rendez-vous. Préférez-vous une confirmation par SMS ou email ?",
+          "next": "done"
+        },
+
+        "done": {
+          "type": "say",
+          "text": "Parfait. Y a-t-il autre chose ?",
+          "next": "start"
+        }
+      }
+    }
+  }
+}
