@@ -5,6 +5,7 @@ import time
 import uuid
 import subprocess
 import re
+import audioop
 from pathlib import Path
 from urllib.parse import urlencode
 from typing import Any, Dict, Optional, List, Tuple
@@ -22,8 +23,11 @@ ARI_APP = os.getenv("ARI_APP", "voicegw")
 
 RTP_HOST = os.getenv("RTP_HOST", "0.0.0.0")
 RTP_PORT = int(os.getenv("RTP_PORT", "40000"))
+RTP_FORMAT = os.getenv("RTP_FORMAT", "ulaw").lower()
 
 STT_URL = os.getenv("STT_URL", "http://stt-service:8000/transcribe")
+STT_STREAM_URL = os.getenv("STT_STREAM_URL", "ws://stt-service:8000/ws/transcribe")
+STT_STREAM_ENABLED = os.getenv("STT_STREAM_ENABLED", "true").lower() == "true"
 TTS_URL = os.getenv("TTS_URL", "http://tts-service:8001/speak")
 TTS_LANG = os.getenv("TTS_LANG", "fr-FR")
 TTS_VOICE = os.getenv("TTS_VOICE", "")
@@ -48,6 +52,12 @@ IVR_MAX_SILENCE_SEC = int(os.getenv("IVR_MAX_SILENCE_SEC", "3"))
 IVR_RECORD_TIMEOUT_SEC = int(os.getenv("IVR_RECORD_TIMEOUT_SEC", "25"))
 IVR_LOOP_LIMIT = int(os.getenv("IVR_LOOP_LIMIT", "50"))
 
+EXTERNAL_MEDIA_ENABLED = os.getenv("EXTERNAL_MEDIA_ENABLED", "false").lower() == "true"
+STREAM_SILENCE_SEC = float(os.getenv("STREAM_SILENCE_SEC", "1.0"))
+STREAM_MIN_SPEECH_SEC = float(os.getenv("STREAM_MIN_SPEECH_SEC", "0.6"))
+STREAM_PARTIAL_SEC = float(os.getenv("STREAM_PARTIAL_SEC", "1.0"))
+STREAM_RMS_THRESHOLD = int(os.getenv("STREAM_RMS_THRESHOLD", "400"))
+
 # ====== STATE ======
 state = {
     "ari_connected": False,
@@ -59,6 +69,8 @@ state = {
 rtp_stats = {"packets": 0, "bytes": 0}
 _rtp_transport = None
 _tasks: list[asyncio.Task] = []
+_rtp_queue: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
+_stream_call_id: str | None = None
 
 _recording_waiters: dict[str, asyncio.Future] = {}
 _playback_waiters: dict[str, asyncio.Future] = {}
@@ -489,6 +501,9 @@ class RTPStatsProtocol(asyncio.DatagramProtocol):
         rtp_stats["bytes"] += len(data)
         if rtp_stats["packets"] % 50 == 0:
             print(f"[RTP] packets={rtp_stats['packets']} bytes={rtp_stats['bytes']} last_from={addr}")
+        payload = extract_rtp_payload(data)
+        if payload:
+            _rtp_queue.put_nowait((time.time(), payload))
 
 
 async def start_rtp_listener():
@@ -605,6 +620,147 @@ async def stt_transcribe_wav(wav_path: Path) -> dict:
                 raise RuntimeError("STT returned non-JSON response")
 
 
+async def ari_create_bridge(name: str) -> str:
+    params = {"type": "mixing", "name": name}
+    txt = await ari_post("/ari/bridges", params=params)
+    try:
+        return json.loads(txt).get("id", name)
+    except Exception:
+        return name
+
+
+async def ari_add_channel_to_bridge(bridge_id: str, channel_id: str) -> None:
+    params = {"channel": channel_id}
+    await ari_post(f"/ari/bridges/{bridge_id}/addChannel", params=params)
+
+
+async def ari_external_media(bridge_id: str) -> str:
+    params = {
+        "app": ARI_APP,
+        "external_host": f"{RTP_HOST}:{RTP_PORT}",
+        "format": RTP_FORMAT,
+    }
+    txt = await ari_post("/ari/channels/externalMedia", params=params)
+    try:
+        ch_id = json.loads(txt).get("id")
+    except Exception:
+        ch_id = None
+    if ch_id:
+        await ari_add_channel_to_bridge(bridge_id, ch_id)
+        return ch_id
+    raise RuntimeError("Failed to create external media channel")
+
+
+def extract_rtp_payload(packet: bytes) -> bytes:
+    if len(packet) < 12:
+        return b""
+    v = packet[0] >> 6
+    if v != 2:
+        return b""
+    padding = (packet[0] >> 5) & 0x01
+    extension = (packet[0] >> 4) & 0x01
+    csrc_count = packet[0] & 0x0F
+    header_len = 12 + (csrc_count * 4)
+    if len(packet) < header_len:
+        return b""
+    if extension:
+        if len(packet) < header_len + 4:
+            return b""
+        ext_len = int.from_bytes(packet[header_len + 2:header_len + 4], "big") * 4
+        header_len += 4 + ext_len
+    if len(packet) <= header_len:
+        return b""
+    payload = packet[header_len:]
+    if padding:
+        pad_len = payload[-1]
+        if 0 < pad_len < len(payload):
+            payload = payload[:-pad_len]
+    return payload
+
+
+async def stream_transcribe_turn() -> str:
+    if not STT_STREAM_ENABLED:
+        return ""
+    buffer_duration = 0.0
+    last_voice_ts = None
+    speech_started = False
+    last_text = ""
+    last_partial_emit = time.time()
+
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(
+            STT_STREAM_URL,
+            heartbeat=15,
+        ) as ws:
+            while True:
+                now = time.time()
+                try:
+                    ts, payload = await asyncio.wait_for(_rtp_queue.get(), timeout=STREAM_SILENCE_SEC)
+                except asyncio.TimeoutError:
+                    ts = now
+                    payload = b""
+
+                if payload:
+                    if RTP_FORMAT == "ulaw":
+                        pcm = audioop.ulaw2lin(payload, 2)
+                    else:
+                        pcm = payload
+
+                    rms = audioop.rms(pcm, 2)
+                    duration = len(payload) / 8000.0
+                    buffer_duration += duration
+                    if rms >= STREAM_RMS_THRESHOLD:
+                        last_voice_ts = ts
+                        speech_started = True
+
+                    await ws.send_bytes(payload)
+
+                if speech_started:
+                    if last_voice_ts and (ts - last_voice_ts) >= STREAM_SILENCE_SEC and buffer_duration >= STREAM_MIN_SPEECH_SEC:
+                        await ws.send_str(json.dumps({"event": "end"}))
+                        break
+
+                if (now - last_partial_emit) >= STREAM_PARTIAL_SEC:
+                    last_partial_emit = now
+
+                try:
+                    msg = await ws.receive(timeout=0.05)
+                except asyncio.TimeoutError:
+                    msg = None
+
+                if msg is None:
+                    continue
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    try:
+                        data = json.loads(msg.data)
+                    except json.JSONDecodeError:
+                        data = {}
+                    text = data.get("text", "")
+                    if text:
+                        last_text = text
+                    if data.get("is_final"):
+                        return last_text.strip()
+                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    break
+
+            while True:
+                msg = await ws.receive()
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    try:
+                        data = json.loads(msg.data)
+                    except json.JSONDecodeError:
+                        data = {}
+                    text = data.get("text", "")
+                    if text:
+                        last_text = text
+                    if data.get("is_final"):
+                        break
+                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    break
+
+    return last_text.strip()
+
+
 # ====== ARI PRIMITIVES ======
 async def ari_play_sound(channel_id: str, sound_name_no_ext: str, wait: bool = True) -> None:
     params = {"media": f"sound:{sound_name_no_ext}"}
@@ -681,22 +837,30 @@ async def ivr_loop(channel_id: str, caller_name: str):
         ensure_ctx(channel_id)
 
         for i in range(IVR_LOOP_LIMIT):
-            rec_name = f"ccai_{channel_id}_{i}_{uuid.uuid4().hex[:8]}"
-            wav_path = await ari_record(channel_id, rec_name)
+            if EXTERNAL_MEDIA_ENABLED:
+                user_text = await stream_transcribe_turn()
+            else:
+                rec_name = f"ccai_{channel_id}_{i}_{uuid.uuid4().hex[:8]}"
+                wav_path = await ari_record(channel_id, rec_name)
 
-            if not wav_path.exists():
-                print(f"[IVR] recording file not found: {wav_path}")
-                await ari_say(channel_id, "Je ne trouve pas l'enregistrement. Vérifiez le volume recording.", wait=True)
+                if not wav_path.exists():
+                    print(f"[IVR] recording file not found: {wav_path}")
+                    await ari_say(channel_id, "Je ne trouve pas l'enregistrement. Vérifiez le volume recording.", wait=True)
+                    continue
+
+                try:
+                    stt_result = await stt_transcribe_wav(wav_path)
+                except Exception as e:
+                    print("[IVR] STT error:", repr(e))
+                    await ari_say(channel_id, "Désolé, je n'arrive pas à transcrire. Réessayez.", wait=True)
+                    continue
+
+                user_text = extract_text_from_stt(stt_result)
+
+            if not user_text:
+                await ari_say(channel_id, "Je n'ai pas entendu. Pouvez-vous répéter ?", wait=True)
                 continue
 
-            try:
-                stt_result = await stt_transcribe_wav(wav_path)
-            except Exception as e:
-                print("[IVR] STT error:", repr(e))
-                await ari_say(channel_id, "Désolé, je n'arrive pas à transcrire. Réessayez.", wait=True)
-                continue
-
-            user_text = extract_text_from_stt(stt_result)
             print(f"[IVR] STT => {user_text!r}")
 
             res = await run_engine_turn(channel_id, user_text)
@@ -761,6 +925,15 @@ async def ari_event_loop_forever():
                                 continue
                             print(f"[ARI] StasisStart caller={channel_id} name={name}")
                             if channel_id and channel_id not in _call_tasks:
+                                if EXTERNAL_MEDIA_ENABLED:
+                                    bridge_id = await ari_create_bridge(f"ccai-{channel_id}")
+                                    await ari_add_channel_to_bridge(bridge_id, channel_id)
+                                    try:
+                                        global _stream_call_id
+                                        _stream_call_id = channel_id
+                                        await ari_external_media(bridge_id)
+                                    except Exception as e:
+                                        print("[ARI] ExternalMedia failed:", repr(e))
                                 _call_tasks[channel_id] = asyncio.create_task(ivr_loop(channel_id, name))
 
                         elif etype == "RecordingFinished":
@@ -829,8 +1002,10 @@ def health():
         "ari_last_error": state["ari_last_error"],
         "last_ari_event_ts": state["last_ari_event_ts"],
         "ari_ws_url": state["ari_ws_url"],
-        "rtp": {"host": RTP_HOST, "port": RTP_PORT},
+        "rtp": {"host": RTP_HOST, "port": RTP_PORT, "format": RTP_FORMAT},
         "stt_url": STT_URL,
+        "stt_stream_url": STT_STREAM_URL,
+        "external_media_enabled": EXTERNAL_MEDIA_ENABLED,
         "tts_url": TTS_URL,
         "dialog_config_path": DIALOG_CONFIG_PATH,
         "dialog_config_mtime": _dialog_config_mtime,
