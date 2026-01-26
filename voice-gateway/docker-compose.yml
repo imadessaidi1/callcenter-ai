@@ -13,9 +13,11 @@ services:
       - RTP_FORMAT=ulaw
 
       - STT_URL=http://stt-service:8000/transcribe
+      - STT_STREAM_URL=ws://stt-service:8000/ws/transcribe
+      - STT_STREAM_ENABLED=true
       - TTS_URL=http://tts-service:8001/speak
       - TTS_LANG=fr-FR
-      - EXTERNAL_MEDIA_ENABLED=false
+      - EXTERNAL_MEDIA_ENABLED=true
 
       # Dialogue config
       - DIALOG_CONFIG_PATH=/app/dialog_config.json
